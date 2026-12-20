@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Block World Obby</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; overflow: hidden; font-family: Arial, Helvetica, sans-serif;
+    background: linear-gradient(#67c8ff, #d9f4ff 68%, #8bd66b 68%);
+    color: white;
+  }
+  canvas { display: block; width: 100vw; height: 100vh; }
+  #hud {
+    position: fixed; top: 14px; left: 14px; z-index: 2;
+    background: #172554dd; border: 2px solid #ffffff88; border-radius: 14px;
+    padding: 12px 16px; box-shadow: 0 5px 18px #1236;
+    line-height: 1.6; min-width: 170px;
+  }
+  #hud strong { color: #ffe66d; }
+  #help {
+    position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%);
+    background: #172554dd; border: 2px solid #ffffff88; border-radius: 14px;
+    padding: 10px 16px; text-align: center; font-size: 14px; white-space: nowrap;
+  }
+  #message {
+    position: fixed; top: 20%; left: 50%; transform: translateX(-50%);
+    color: white; font-size: clamp(24px, 5vw, 48px); font-weight: 900;
+    text-shadow: 3px 4px 0 #172554, 0 0 15px #172554;
+    text-align: center; pointer-events: none;
+  }
+  #restart {
+    position: fixed; top: 14px; right: 14px; border: 0; border-radius: 12px;
+    background: #ffcf33; color: #172554; padding: 12px 16px;
+    font-weight: 900; cursor: pointer; box-shadow: 0 4px 0 #bd8611;
+  }
+  @media (max-width: 600px) {
+    #help { white-space: normal; width: calc(100% - 24px); font-size: 12px; }
+    #hud { font-size: 13px; }
+  }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="hud">
+  <div>🪙 Coins: <strong id="coins">0</strong></div>
+  <div>🏁 Checkpoint: <strong id="checkpoint">1</strong></div>
+  <div>❤️ Lives: <strong id="lives">3</strong></div>
+</div>
+<button id="restart">↻ Restart</button>
+<div id="message">BLOCK WORLD OBBY!</div>
+<div id="help">Move: A / D or ← / → &nbsp; • &nbsp; Jump: SPACE / W / ↑ &nbsp; • &nbsp; Collect coins and avoid lava!</div>
+<script>
+(() => {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const coinText = document.getElementById('coins');
+  const checkpointText = document.getElementById('checkpoint');
+  const livesText = document.getElementById('lives');
+  const message = document.getElementById('message');
+
+  let W, H, scale, cameraX = 0, lastTime = 0;
+  function resize() {
+    W = canvas.width = window.innerWidth * devicePixelRatio;
+    H = canvas.height = window.innerHeight * devicePixelRatio;
+    canvas.style.width = window.innerWidth + 'px';
+    canvas.style.height = window.innerHeight + 'px';
+    scale = devicePixelRatio;
+  }
+  window.addEventListener('resize', resize); resize();
+
+  const keys = {};
+  window.addEventListener('keydown', e => {
+    keys[e.code] = true;
+    if (['Space','ArrowUp','ArrowLeft','ArrowRight'].includes(e.code)) e.preventDefault();
+  });
+  window.addEventListener('keyup', e => keys[e.code] = false);
+
+  const world = {
+    platforms: [
+      {x:0,y:0,w:260,h:35,c:'#36b85a'},
+      {x:340,y:-65,w:145,h:25,c:'#ff9f43'},
+      {x:555,y:-145,w:140,h:25,c:'#9b59b6'},
+      {x:780,y:-75,w:145,h:25,c:'#16a6c9'},
+      {x:1010,y:-180,w:155,h:25,c:'#f39c12'},
+      {x:1260,y:-95,w:150,h:25,c:'#27ae60'},
+      {x:1500,y:-205,w:180,h:25,c:'#8e44ad'},
+      {x:1780,y:-115,w:190,h:35,c:'#36b85a'}
+    ],
+    lava: [
+      {x:270,y:90,w:65,h:22},{x:490,y:90,w:65,h:22},
+      {x:700,y:90,w:80,h:22},{x:930,y:90,w:80,h:22},
+      {x:1170,y:90,w:90,h:22},{x:1420,y:90,w:80,h:22},
+      {x:1690,y:90,w:90,h:22}
+    ],
+    coins: [
+      {x:390,y:-112,taken:false},{x:610,y:-192,taken:false},
+      {x:835,y:-122,taken:false},{x:1070,y:-227,taken:false},
+      {x:1315,y:-142,taken:false},{x:1575,y:-252,taken:false},
+      {x:1850,y:-162,taken:false}
+    ],
+    checkpoints: [{x:0,y:-35},{x:780,y:-110},{x:1500,y:-240}]
+  };
+
+  const player = {x:55,y:-75,vx:0,vy:0,w:30,h:42,onGround:false,coins:0,lives:3,checkpoint:0,invuln:0};
+  let won = false;
+  const gravity = 0.62;
+
+  function resetAtCheckpoint() {
+    const cp = world.checkpoints[player.checkpoint];
+    player.x = cp.x + 25; player.y = cp.y - 50;
+    player.vx = 0; player.vy = 0; player.invuln = 1.2;
+  }
+  function restart() {
+    player.coins = 0; player.lives = 3; player.checkpoint = 0;
+    world.coins.forEach(c => c.taken = false);
+    won = false; message.textContent = 'BLOCK WORLD OBBY!';
+    resetAtCheckpoint(); updateHud();
+  }
+  document.getElementById('restart').addEventListener('click', restart);
+  function updateHud() {
+    coinText.textContent = player.coins;
+    checkpointText.textContent = player.checkpoint + 1;
+    livesText.textContent = player.lives;
+  }
+  function overlap(a,b) {
+    return a.x < b.x+b.w && a.x+a.w > b.x && a.y < b.y+b.h && a.y+a.h > b.y;
+  }
+
+  function update(dt) {
+    if (won) return;
+    const left = keys.ArrowLeft || keys.KeyA;
+    const right = keys.ArrowRight || keys.KeyD;
+    const jump = keys.Space || keys.ArrowUp || keys.KeyW;
+    const speed = 4.3;
+    player.vx = (right ? speed : 0) - (left ? speed : 0);
+    if (jump && player.onGround) { player.vy = -12.5; player.onGround = false; }
+    player.vy += gravity;
+    player.x += player.vx;
+    player.y += player.vy;
+    player.onGround = false;
+
+    for (const p of world.platforms) {
+      const wasAbove = player.y + player.h - player.vy <= p.y + 5;
+      if (player.x + player.w > p.x && player.x < p.x+p.w &&
+          player.y + player.h >= p.y && player.y + player.h <= p.y+p.h+14 &&
+          player.vy >= 0 && wasAbove) {
+        player.y = p.y - player.h; player.vy = 0; player.onGround = true;
+      }
+    }
+
+    if (player.invuln > 0) player.invuln -= dt;
+    for (const l of world.lava) {
+      if (overlap(player,l) && player.invuln <= 0) {
+        player.lives--;
+        updateHud();
+        if (player.lives <= 0) {
+          message.textContent = 'GAME OVER! Press RESTART';
+          won = true;
+        } else resetAtCheckpoint();
+        return;
+      }
+    }
+    for (const c of world.coins) {
+      if (!c.taken && Math.abs((player.x+player.w/2)-c.x)<27 &&
+          Math.abs((player.y+player.h/2)-c.y)<30) {
+        c.taken = true; player.coins++; updateHud();
+      }
+    }
+    world.checkpoints.forEach((cp,i) => {
+      if (player.x > cp.x && player.checkpoint < i) {
+        player.checkpoint = i; updateHud();
+        message.textContent = 'CHECKPOINT UNLOCKED!';
+        setTimeout(() => { if (!won) message.textContent = ''; }, 1100);
+      }
+    });
+    if (player.y > 260) {
+      player.lives--; updateHud();
+      if (player.lives <= 0) { message.textContent = 'GAME OVER! Press RESTART'; won = true; }
+      else resetAtCheckpoint();
+    }
+    if (player.x > 1810) {
+      won = true;
+      message.textContent = '🏆 YOU WIN! 🏆';
+    }
+    player.x = Math.max(-20, player.x);
+  }
+
+  function drawBlock(x,y,w,h,color,outline='#183153') {
+    ctx.fillStyle = color; ctx.fillRect(x,y,w,h);
+    ctx.fillStyle = 'rgba(255,255,255,.22)'; ctx.fillRect(x,y,w,Math.max(5,h*.16));
+    ctx.strokeStyle = outline; ctx.lineWidth = 3; ctx.strokeRect(x,y,w,h);
+  }
+  function draw() {
+    ctx.setTransform(scale,0,0,scale,0,0);
+    const cw = window.innerWidth, ch = window.innerHeight;
+    ctx.clearRect(0,0,cw,ch);
+    const groundY = ch*.76;
+    cameraX = Math.max(0, player.x - cw*.34);
+    const sx = x => x-cameraX+30;
+    const sy = y => groundY+y;
+
+    // distant clouds
+    ctx.fillStyle = 'rgba(255,255,255,.75)';
+    for(let i=0;i<7;i++){
+      const x=((i*310-cameraX*.22)%(cw+220)+cw+220)%(cw+220)-80;
+      const y=55+(i%3)*48;
+      ctx.beginPath(); ctx.arc(x,y,22,0,Math.PI*2); ctx.arc(x+24,y-10,28,0,Math.PI*2); ctx.arc(x+52,y,20,0,Math.PI*2); ctx.fill();
+    }
+    // ground and lava strip
+    ctx.fillStyle='#69bd55'; ctx.fillRect(0,groundY+90,cw,ch-groundY);
+    ctx.fillStyle='#ff4b24'; ctx.fillRect(0,groundY+90,cw,18);
+    ctx.fillStyle='#ffd34d';
+    for(let x=0;x<cw;x+=55) ctx.fillRect(x,groundY+94,28,5);
+
+    for(const p of world.platforms) {
+      drawBlock(sx(p.x),sy(p.y),p.w,p.h,p.c);
+      // little studs for blocky game look
+      ctx.fillStyle='#ffffff55';
+      for(let x=12;x<p.w-8;x+=34) ctx.fillRect(sx(p.x)+x,sy(p.y)+7,9,5);
+    }
+    for(const l of world.lava) {
+      drawBlock(sx(l.x),sy(l.y),l.w,l.h,'#ff512f','#8c1d18');
+      ctx.fillStyle='#ffe45e';
+      for(let x=8;x<l.w-8;x+=22) { ctx.beginPath(); ctx.moveTo(sx(l.x)+x,sy(l.y)); ctx.lineTo(sx(l.x)+x+7,sy(l.y)-9); ctx.lineTo(sx(l.x)+x+14,sy(l.y)); ctx.fill(); }
+    }
+    // checkpoint flags
+    world.checkpoints.forEach((cp,i)=>{
+      const x=sx(cp.x+8), y=sy(cp.y)-4;
+      ctx.fillStyle='#493b70'; ctx.fillRect(x,y-70,5,70);
+      ctx.fillStyle=i<=player.checkpoint?'#ffe34f':'#eeeeee';
+      ctx.beginPath(); ctx.moveTo(x+5,y-68); ctx.lineTo(x+42,y-56); ctx.lineTo(x+5,y-43); ctx.fill();
+    });
+    // coins
+    for(const c of world.coins) if(!c.taken) {
+      ctx.fillStyle='#ffcf22'; ctx.beginPath(); ctx.arc(sx(c.x),sy(c.y),11,0,Math.PI*2); ctx.fill();
+      ctx.strokeStyle='#b97900'; ctx.lineWidth=3; ctx.stroke();
+      ctx.fillStyle='#fff3a3'; ctx.fillRect(sx(c.x)-2,sy(c.y)-7,4,14);
+    }
+    // finish sign
+    drawBlock(sx(1810),sy(-190),105,75,'#27ae60');
+    ctx.fillStyle='white'; ctx.font='bold 17px Arial'; ctx.fillText('FINISH!',sx(1822),sy(-145));
+    // player - blocky avatar
+    const px=sx(player.x), py=sy(player.y);
+    if (player.invuln<=0 || Math.floor(performance.now()/100)%2===0) {
+      drawBlock(px,py,player.w,player.h,'#2775e8','#102c62');
+      drawBlock(px+4,py-13,22,18,'#f2bd91','#75472d');
+      ctx.fillStyle='#18233e'; ctx.fillRect(px+8,py-7,4,4); ctx.fillRect(px+19,py-7,4,4);
+      ctx.fillStyle='#ffffff'; ctx.fillRect(px+10,py+15,4,4); ctx.fillRect(px+19,py+15,4,4);
+    }
+    // small progress bar
+    ctx.fillStyle='#172554aa'; ctx.fillRect(cw/2-120,14,240,12);
+    ctx.fillStyle='#ffe34f'; ctx.fillRect(cw/2-120,14,240*Math.min(1,player.x/1900),12);
+    ctx.strokeStyle='white'; ctx.strokeRect(cw/2-120,14,240,12);
+  }
+
+  function loop(t) {
+    const dt = Math.min(.04,(t-lastTime)/1000 || .016); lastTime=t;
+    update(dt); draw(); requestAnimationFrame(loop);
+  }
+  updateHud(); requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
